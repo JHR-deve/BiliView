@@ -1,5 +1,6 @@
 package local.bilimp4.app;
 
+import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
 import android.database.Cursor;
@@ -157,17 +158,33 @@ final class VideoHistory extends SQLiteOpenHelper {
             } else {
                 changed = resolver.delete(entry.uri(), null, null);
             }
-            if (changed == 0) {
-                try (Cursor cursor = resolver.query(entry.uri(), new String[]{"_id"}, null, null, null)) {
-                    if (cursor == null || cursor.moveToFirst()) return false;
-                }
-            }
-        } catch (SecurityException | IllegalArgumentException error) {
+            if (changed == 0 && !missing(resolver, entry.uri())) return false;
+        } catch (SecurityException error) {
             return false;
+        } catch (IllegalArgumentException error) {
+            if (!missing(resolver, entry.uri())) return false;
         }
         getWritableDatabase().delete(TABLE, "_id=? AND state=?", new String[]{
                 Long.toString(entry.id()), State.DONE.name()});
         return true;
+    }
+
+    private static boolean missing(ContentResolver resolver, Uri uri) {
+        try (Cursor cursor = resolver.query(uri, new String[]{"_id"}, null, null, null)) {
+            if (cursor != null && !cursor.moveToFirst()) return true;
+            if (cursor == null) return false;
+        } catch (SecurityException error) {
+            return false;
+        } catch (IllegalArgumentException error) {
+            return true;
+        }
+        try (var descriptor = resolver.openFileDescriptor(uri, "r")) {
+            return false;
+        } catch (FileNotFoundException error) {
+            return true;
+        } catch (SecurityException | IllegalArgumentException | IOException error) {
+            return false;
+        }
     }
 
     List<Entry> entries() {
