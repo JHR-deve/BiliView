@@ -32,7 +32,7 @@ final class BiliClient {
     static final String API = "https://api.bilibili.com";
     private static final String USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
             + "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36";
-    private static final Pattern LINK = Pattern.compile("https?://[^\\s<>\"，。！？、；）】]+");
+    private static final Pattern LINK = Pattern.compile("https?://[^\\s\\p{Z}\\p{Cf}<>\"，。！？、；）】]+");
     private static final Pattern ID = Pattern.compile("(?<![\\w])(?:BV[A-Za-z0-9]{10}|(?i:av)[1-9][0-9]*)(?![\\w])");
     private static final Pattern VIDEO_PATH = Pattern.compile("/video/([^/]+)/?");
     private static final Pattern CONTENT_RANGE = Pattern.compile("bytes (\\d+)-(\\d+)/(\\d+)");
@@ -149,7 +149,7 @@ final class BiliClient {
         while (match.find()) {
             Uri link = Uri.parse(match.group()).buildUpon().scheme("https").build();
             String host = link.getHost();
-            if ("b23.tv".equalsIgnoreCase(host)) return expand(link, task);
+            if (isShortLinkHost(host)) return expand(link, task);
             if (BiliPgc.matches(link) || (isBiliHost(host) && link.getPath() != null && (link.getPath().startsWith("/video/")
                     || ("space.bilibili.com".equalsIgnoreCase(host) && BiliCollections.matches(link))))) {
                 return link;
@@ -176,9 +176,13 @@ final class BiliClient {
             }
             if (!"https".equals(link.getScheme())) break;
             if (isBiliHost(link.getHost())) return link;
-            if (!"b23.tv".equalsIgnoreCase(link.getHost())) break;
+            if (!isShortLinkHost(link.getHost())) break;
         }
         throw new IOException("短链接无法展开。请粘贴完整的视频播放页链接。");
+    }
+
+    static boolean isShortLinkHost(String host) {
+        return "b23.tv".equalsIgnoreCase(host) || "bili2233.cn".equalsIgnoreCase(host);
     }
 
     static boolean isBiliHost(String host) {

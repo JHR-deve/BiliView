@@ -15,6 +15,7 @@ import java.util.regex.Pattern;
 
 final class BiliPgc {
     private static final Pattern PLAY = Pattern.compile("/bangumi/play/(ep|ss)([1-9][0-9]*)/?");
+    private static final Pattern LOCALE = Pattern.compile("^/(?:zh-Hans|zh-Hant)(?=/bangumi/)");
     private static final Pattern MEDIA = Pattern.compile("/bangumi/media/md([1-9][0-9]*)/?");
     private static final String RESTRICTED =
             "当前账号或地区没有完整播放权限。若账号已具备权限，请登录 B 站后重新解析。";
@@ -26,14 +27,19 @@ final class BiliPgc {
     }
 
     static boolean matches(Uri uri) {
-        String path = uri.getPath();
+        String path = pgcPath(uri);
         return BiliClient.isBiliHost(uri.getHost()) && path != null
                 && (PLAY.matcher(path).matches() || MEDIA.matcher(path).matches());
     }
 
+    private static String pgcPath(Uri uri) {
+        String path = uri.getPath();
+        return path == null ? null : LOCALE.matcher(path).replaceFirst("");
+    }
+
     static BiliClient.Streams resolve(Uri uri, String cookie, ExportTask task,
                                       List<BiliClient.Collection> collections) throws IOException, JSONException {
-        String path = uri.getPath();
+        String path = pgcPath(uri);
         Matcher play = PLAY.matcher(path);
         String episodeId = null;
         String seasonQuery;
