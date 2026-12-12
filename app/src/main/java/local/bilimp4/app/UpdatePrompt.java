@@ -18,36 +18,6 @@ import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 
 final class UpdatePrompt {
-    static AlertDialog create(MainActivity activity, AppUpdate.Release release, Runnable handled) {
-        String notes = release.notes();
-        if (notes.length() > 1500) notes = notes.substring(0, 1500).trim() + "…";
-        String message = "当前版本 " + BuildConfig.VERSION_NAME + "，最新版本 " + release.version();
-        message += notes.isEmpty() ? "\n\n更新说明和下载地址可以在发布页查看。" : "\n\n" + notes;
-        MaterialAlertDialogBuilder dialog = new MaterialAlertDialogBuilder(activity)
-                .setTitle("发现新版本 " + release.version())
-                .setMessage(message)
-                .setCancelable(false)
-                .setNegativeButton("稍后", (view, which) -> {
-                    UpdateCheck.skip(activity.getPreferences(0), release);
-                    handled.run();
-                });
-        if (release.hasApk()) {
-            dialog.setNeutralButton("发布页", (view, which) -> {
-                handled.run();
-                open(activity, release.page());
-            }).setPositiveButton("立即更新", (view, which) -> {
-                handled.run();
-                activity.startUpdateDownload(release);
-            });
-        } else {
-            dialog.setPositiveButton("发布页", (view, which) -> {
-                handled.run();
-                open(activity, release.page());
-            });
-        }
-        return dialog.create();
-    }
-
     static void askInstallPermission(MainActivity activity, Runnable openSettings) {
         new MaterialAlertDialogBuilder(activity)
                 .setTitle("\u9700\u8981\u5141\u8bb8\u5b89\u88c5\u5e94\u7528")

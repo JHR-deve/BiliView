@@ -22,6 +22,10 @@ final class AboutPanel {
     private final TextView updateStatus;
     private final MaterialButton checkUpdate;
     private final MaterialButton showUpdate;
+    private final MaterialButton installUpdate;
+    private final TextView releaseNotes;
+    private boolean detailsExpanded;
+    private String detailsVersion;
 
     AboutPanel(MainActivity activity) {
         this.activity = activity;
@@ -60,11 +64,21 @@ final class AboutPanel {
         updateStatus = activity.text("", 14, true);
         updateStatus.setVisibility(View.GONE);
         page.addView(updateStatus, activity.spacing(6));
+        installUpdate = activity.button(activity.getString(R.string.about_update_install),
+                com.google.android.material.R.attr.materialButtonStyle);
+        installUpdate.setVisibility(View.GONE);
+        page.addView(installUpdate, activity.spacing(6));
         showUpdate = activity.button(activity.getString(R.string.about_update_details),
                 com.google.android.material.R.attr.materialButtonOutlinedStyle);
         showUpdate.setVisibility(View.GONE);
-        showUpdate.setOnClickListener(view -> activity.openUpdateDetails());
+        showUpdate.setOnClickListener(view -> {
+            detailsExpanded = !detailsExpanded;
+            syncDetailsVisibility();
+        });
         page.addView(showUpdate, activity.spacing(6));
+        releaseNotes = activity.text("", 14, true);
+        releaseNotes.setVisibility(View.GONE);
+        page.addView(releaseNotes, activity.spacing(6));
         addLink(R.string.about_update_releases, AppUpdate.PAGE);
         MaterialButton changes = activity.button(activity.getString(R.string.about_changes_title),
                 androidx.appcompat.R.attr.borderlessButtonStyle);
@@ -91,6 +105,32 @@ final class AboutPanel {
         AppUpdate.Release release = check.release();
         checkUpdate.setEnabled(!check.manualChecking());
         showUpdate.setVisibility(release != null ? View.VISIBLE : View.GONE);
+        String version = release == null ? null : release.version();
+        if (!java.util.Objects.equals(detailsVersion, version)) {
+            detailsVersion = version;
+            detailsExpanded = false;
+        }
+        if (release != null) {
+            String notes = release.notes();
+            if (notes.length() > 1500) notes = notes.substring(0, 1500).trim() + "…";
+            notes = notes.replaceAll("(?m)^#{1,6}\\s+", "")
+                    .replaceAll("(?m)^- ", "• ").replace("`", "").trim();
+            releaseNotes.setText(notes.isEmpty()
+                    ? activity.getString(R.string.about_update_notes_unavailable) : notes);
+        }
+        syncDetailsVisibility();
+        installUpdate.setVisibility(release != null ? View.VISIBLE : View.GONE);
+        if (release != null) {
+            installUpdate.setEnabled(!check.installationPending() && !check.manualChecking());
+            installUpdate.setText(release.hasApk() ? R.string.about_update_install : R.string.about_update_releases);
+            installUpdate.setOnClickListener(view -> {
+                check.handled();
+                if (release.hasApk()) activity.startUpdateDownload(release);
+                else openLink(release.page());
+            });
+        } else {
+            installUpdate.setOnClickListener(null);
+        }
         if (check.manualChecking()) {
             updateStatus.setText(R.string.about_update_checking);
         } else if (release != null) {
@@ -103,6 +143,11 @@ final class AboutPanel {
             return;
         }
         updateStatus.setVisibility(View.VISIBLE);
+    }
+
+    private void syncDetailsVisibility() {
+        showUpdate.setText(detailsExpanded ? R.string.about_update_details_hide : R.string.about_update_details);
+        releaseNotes.setVisibility(detailsExpanded && detailsVersion != null ? View.VISIBLE : View.GONE);
     }
 
     private static void section(MainActivity activity, LinearLayout page, int title, int description) {

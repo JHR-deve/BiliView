@@ -26,6 +26,9 @@
     <string name="about_update_title">软件更新</string>
     <string name="about_update_check">检查更新</string>
     <string name="about_update_releases">查看发布记录</string>
+    <string name="about_update_install">立即更新</string>
+    <string name="about_update_details_hide">收起更新详情</string>
+    <string name="about_update_notes_unavailable">更新说明可在发布页查看。</string>
     <string name="about_update_details">查看更新详情</string>
     <string name="about_update_checking">正在检查更新…</string>
     <string name="about_update_unavailable">暂时无法从 GitHub 检查更新，请重试或打开“查看发布记录”。</string>
@@ -35,7 +38,7 @@
         <string name="about_update_found">发现新版本 %1$s</string>
             <string name="about_changes_title">本版更新内容</string>
     <string name="about_changes_version">版本 %1$s 更新内容</string>
-    <string name="about_changes_current">• 支持从整段分享文案中识别 bili2233.cn 短链接。\n• 改善番剧与电影链接识别，兼容语言前缀和链接旁的不可见字符。\n• 保留 0.7.4 的更新与下载历史修复。</string>
+    <string name="about_changes_current">• 检查更新不再自动弹窗，发现新版后在关于页直接显示更新入口。\n• 更新详情在页面内展开，保留应用内下载和发布页入口。\n• 保留 0.7.5 的短链、番剧和电影分享链接兼容修复。</string>
     <string name="about_project_title">关于项目</string>
     <string name="about_project">BiliView 是由 JHR-deve 独立开发的 Android 应用。支持通过 B 站链接下载视频，查看合集与分 P 并批量下载，也可只导出音轨为 M4A。登录后可读取收藏夹、追番和追剧并批量下载。还可批量将本地离线缓存转为 MP4。下载和转换时可将滚动弹幕嵌入画面，成品可从下载记录打开或分享。</string>
     <string name="about_access_title">Shizuku 授权</string>

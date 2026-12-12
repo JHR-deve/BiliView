@@ -64,7 +64,7 @@ public final class MainActivity extends AppCompatActivity {
     private LinearLayout importPanel;
     private AboutPanel aboutPanel;
     private UpdateCheck updateCheck;
-    private androidx.appcompat.app.AlertDialog updateDialog;
+    private MaterialButton updateBanner;
     private boolean updateUiReady;
     private UpdatePrompt.DownloadProgress downloadProgress;
     private final androidx.activity.result.ActivityResultLauncher<Intent> updatePermission =
@@ -149,6 +149,7 @@ public final class MainActivity extends AppCompatActivity {
 
     private void renderUpdate() {
         aboutPanel.renderUpdate(updateCheck);
+        renderUpdateBanner();
         if (!updateUiReady || isFinishing() || isDestroyed()) return;
         if (updateCheck.downloading()) {
             if (downloadProgress == null) downloadProgress = new UpdatePrompt.DownloadProgress(this,
@@ -170,22 +171,19 @@ public final class MainActivity extends AppCompatActivity {
             UpdatePrompt.downloadFailed(this, updateCheck.downloadRelease(), failure);
             return;
         }
-        if (updateCheck.promptPending()) openUpdateDetails();
     }
 
     void checkForUpdate() {
         updateCheck.check(getPreferences(0), true);
     }
 
-    void openUpdateDetails() {
+    private void renderUpdateBanner() {
+        if (updateCheck == null || updateBanner == null) return;
+        if (page == R.id.nav_about) updateCheck.handled();
         AppUpdate.Release release = updateCheck.release();
-        if (release == null || !updateUiReady || isFinishing() || isDestroyed() || updateDialog != null
-                || updateCheck.installationPending()) return;
-        updateDialog = UpdatePrompt.create(this, release, updateCheck::handled);
-        updateDialog.setOnDismissListener(dialog -> {
-            if (updateDialog == dialog) updateDialog = null;
-        });
-        updateDialog.show();
+        boolean visible = release != null && updateCheck.promptPending() && !updateCheck.installationPending();
+        updateBanner.setVisibility(visible ? View.VISIBLE : View.GONE);
+        if (visible) updateBanner.setText(getString(R.string.about_update_found, release.version()));
     }
 
     void startUpdateDownload(AppUpdate.Release release) {
@@ -234,6 +232,10 @@ public final class MainActivity extends AppCompatActivity {
             drawer.openDrawer(GravityCompat.START);
         });
         root.addView(toolbar, new LinearLayout.LayoutParams(-1, dp(60)));
+        updateBanner = button("", androidx.appcompat.R.attr.borderlessButtonStyle);
+        updateBanner.setVisibility(View.GONE);
+        updateBanner.setOnClickListener(view -> selectPage(R.id.nav_about));
+        root.addView(updateBanner, new LinearLayout.LayoutParams(-1, -2));
 
         scroll = new ScrollView(this);
         scroll.setFillViewport(true);
@@ -502,6 +504,7 @@ public final class MainActivity extends AppCompatActivity {
         toolbar.setTitle(navigation.getMenu().findItem(page).getTitle());
         caches.setVisible(page == R.id.nav_cache);
         favorites.setVisible(page == R.id.nav_favorites);
+        renderUpdateBanner();
         refreshHistory();
     }
 
@@ -907,7 +910,6 @@ public final class MainActivity extends AppCompatActivity {
         if (current != null) current.cancel();
         current = null;
         if (updateCheck != null) updateCheck.detach();
-        if (updateDialog != null) updateDialog.dismiss();
         if (downloadProgress != null) downloadProgress.dismiss();
         if (compositionPanel != null) compositionPanel.close();
         if (relationPanel != null) relationPanel.close();
