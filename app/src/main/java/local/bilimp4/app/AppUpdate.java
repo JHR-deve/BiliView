@@ -23,13 +23,19 @@ final class AppUpdate {
     static final String PAGE = "https://github.com/JHR-deve/BiliView/releases";
     private static final String LATEST = "https://api.github.com/repos/JHR-deve/BiliView/releases/latest";
     private static final Set<String> FEED_HOSTS = Set.of("api.github.com");
-    private static final Set<String> DOWNLOAD_HOSTS = Set.of(
-            "github.com", "objects.githubusercontent.com", "github-releases.githubusercontent.com");
+    private static final Set<String> DOWNLOAD_HOSTS = Set.of("github.com", "release-assets.githubusercontent.com",
+            "objects.githubusercontent.com", "github-releases.githubusercontent.com");
+    private static final int MAX_DOWNLOAD_REDIRECTS = 5;
+    private static final long MAX_APK_BYTES = 250L * 1024 * 1024;
+    private static final String MSG_SIZE = "安装包大小不符合预期，请到发布页手动下载。";
+    private static final String MSG_CANCELLED = "下载已取消。";
+    private static final String MSG_ADDRESS = "安装包下载地址无效，请前往发布页。";
     private static final int MAX_FEED_BYTES = 256 * 1024;
 
     record Release(String version, String notes, String apkUrl, long apkSize, String digest, String page) {
         boolean hasApk() {
-            return apkUrl != null && !apkUrl.isEmpty();
+            return apkAsset(apkUrl) && apkSize >= 0 && apkSize <= MAX_APK_BYTES
+                    && digest != null && digest.matches("(?i)sha256:[0-9a-f]{64}");
         }
     }
 
@@ -72,6 +78,7 @@ final class AppUpdate {
             String version = version(json.optString("tag_name", json.optString("name")));
             if (version.isEmpty()) return null;
             String page = json.optString("html_url", PAGE);
+            if (!releasePage(page)) page = PAGE;
             String apk = null;
             long size = 0;
             String digest = null;
@@ -83,11 +90,14 @@ final class AppUpdate {
                     String name = asset.optString("name");
                     if (!name.toLowerCase(Locale.ROOT).endsWith(".apk")) continue;
                     String url = asset.optString("browser_download_url");
-                    if (!secure(url, DOWNLOAD_HOSTS)) continue;
+                    if (!apkAsset(url)) continue;
+                    if (apk != null) {
+                        // No ABI-specific APK selection is implemented here.
+                        return new Release(version, json.optString("body", "").trim(), null, 0, null, page);
+                    }
                     apk = url;
                     size = asset.optLong("size");
                     digest = asset.optString("digest", null);
-                    break;
                 }
             }
             return new Release(version, json.optString("body", "").trim(), apk, size, digest, page);
@@ -113,7 +123,7 @@ final class AppUpdate {
             }
             String tag = location.substring(location.lastIndexOf('/') + 1);
             String version = version(tag);
-            if (version.isEmpty() || !location.startsWith(PAGE + "/tag/")) {
+            if (version.isEmpty() || !releasePage(location)) {
                 throw new IOException("发布记录里没有可识别的版本号。");
             }
             // The redirect gives a version and a page, not an APK or its expected checksum.
@@ -129,11 +139,9 @@ final class AppUpdate {
 
     static File download(Context context, Release release, Progress progress) throws IOException {
         if (!release.hasApk()) throw new IOException("这个版本没有提供安装包。");
-        HttpURLConnection connection = (HttpURLConnection) new URL(release.apkUrl()).openConnection();
-        connection.setConnectTimeout(15000);
-        connection.setReadTimeout(30000);
-        connection.setRequestProperty("Accept", "application/octet-stream");
-        connection.setRequestProperty("User-Agent", "BiliView/" + BuildConfig.VERSION_NAME);
+        HttpURLConnection connection = openApk(release.apkUrl());
+        File partial = null;
+        boolean verified = false;
         try {
             int status = connection.getResponseCode();
             if (status != HttpURLConnection.HTTP_OK) {
@@ -141,33 +149,76 @@ final class AppUpdate {
             }
             File directory = new File(context.getCacheDir(), "updates");
             if (!directory.isDirectory() && !directory.mkdirs()) throw new IOException("无法创建更新目录。");
-            File file = new File(directory, "BiliView-" + release.version() + ".apk");
-            long total = connection.getContentLengthLong() > 0
-                    ? connection.getContentLengthLong() : release.apkSize();
+            long headerSize = connection.getContentLengthLong();
+            if (headerSize > MAX_APK_BYTES
+                    || (headerSize >= 0 && release.apkSize() > 0 && headerSize != release.apkSize())) {
+                throw new IOException(MSG_SIZE);
+            }
+            long total = release.apkSize() > 0 ? release.apkSize() : headerSize;
+            partial = File.createTempFile("BiliView-", ".apk", directory);
             MessageDigest sha = sha256();
             try (InputStream input = connection.getInputStream();
-                 FileOutputStream output = new FileOutputStream(file)) {
+                 FileOutputStream output = new FileOutputStream(partial)) {
                 byte[] buffer = new byte[64 * 1024];
                 long done = 0;
                 int count;
                 while ((count = input.read(buffer)) != -1) {
+                    if (Thread.currentThread().isInterrupted()) throw new IOException(MSG_CANCELLED);
+                    done += count;
+                    if (done > MAX_APK_BYTES || (total >= 0 && done > total)) throw new IOException(MSG_SIZE);
                     output.write(buffer, 0, count);
                     sha.update(buffer, 0, count);
-                    done += count;
                     progress.update(total > 0 ? (int) Math.min(100, done * 100 / total) : -1, done, total);
                 }
             }
             String actual = hex(sha.digest());
             String expected = release.digest();
-            if (expected != null && expected.startsWith("sha256:")
-                    && !actual.equalsIgnoreCase(expected.substring(7))) {
-                file.delete();
+            if (!actual.equalsIgnoreCase(expected.substring(7))) {
                 throw new IOException("安装包校验失败，请稍后重试。");
             }
-            return file;
+            verified = true;
+            return partial;
         } finally {
             connection.disconnect();
+            if (!verified && partial != null) partial.delete();
         }
+    }
+
+    private static HttpURLConnection openApk(String address) throws IOException {
+        for (int i = 0; i <= MAX_DOWNLOAD_REDIRECTS; i++) {
+            if (!secure(address, DOWNLOAD_HOSTS)) throw new IOException(MSG_ADDRESS);
+            HttpURLConnection connection = (HttpURLConnection) new URL(address).openConnection();
+            boolean handoff = false;
+            try {
+                connection.setInstanceFollowRedirects(false);
+                connection.setConnectTimeout(15000);
+                connection.setReadTimeout(30000);
+                connection.setRequestProperty("Accept", "application/octet-stream");
+                connection.setRequestProperty("User-Agent", "BiliView/" + BuildConfig.VERSION_NAME);
+                int status = connection.getResponseCode();
+                if (status != 301 && status != 302 && status != 303 && status != 307 && status != 308) {
+                    handoff = true;
+                    return connection;
+                }
+                String location = connection.getHeaderField("Location");
+                if (location == null) throw new IOException(MSG_ADDRESS);
+                address = new URL(connection.getURL(), location).toString();
+            } finally {
+                if (!handoff) connection.disconnect();
+            }
+        }
+        throw new IOException(MSG_ADDRESS);
+    }
+
+    private static boolean apkAsset(String address) {
+        return secure(address, Set.of("github.com"))
+                && address.startsWith(PAGE + "/download/")
+                && URI.create(address).getPath().toLowerCase(Locale.ROOT).endsWith(".apk");
+    }
+
+    private static boolean releasePage(String address) {
+        return secure(address, Set.of("github.com"))
+                && (PAGE.equals(address) || address.startsWith(PAGE + "/tag/"));
     }
 
     private static JSONObject fetch(String address) throws IOException, JSONException {
@@ -204,6 +255,7 @@ final class AppUpdate {
             URI uri = URI.create(address);
             return "https".equalsIgnoreCase(uri.getScheme())
                     && uri.getUserInfo() == null
+                    && (uri.getPort() == -1 || uri.getPort() == 443)
                     && hosts.contains(String.valueOf(uri.getHost()).toLowerCase(Locale.ROOT));
         } catch (IllegalArgumentException error) {
             return false;

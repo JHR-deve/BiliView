@@ -15,17 +15,13 @@ import com.google.android.material.card.MaterialCardView;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
 
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-
-final class AboutPanel implements AutoCloseable {
+final class AboutPanel {
     private static final String REPOSITORY = "https://github.com/JHR-deve/BiliView";
-    private static final String RELEASES = REPOSITORY + "/releases";
     private final MainActivity activity;
     private final LinearLayout page;
     private final TextView updateStatus;
     private final MaterialButton checkUpdate;
-    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final MaterialButton showUpdate;
 
     AboutPanel(MainActivity activity) {
         this.activity = activity;
@@ -59,11 +55,16 @@ final class AboutPanel implements AutoCloseable {
         page.addView(activity.text(activity.getString(R.string.about_update_title), 19, false), activity.spacing(20));
         checkUpdate = activity.button(activity.getString(R.string.about_update_check),
                 com.google.android.material.R.attr.materialButtonStyle);
-        checkUpdate.setOnClickListener(view -> checkForUpdate());
+        checkUpdate.setOnClickListener(view -> activity.checkForUpdate());
         page.addView(checkUpdate, activity.spacing(8));
         updateStatus = activity.text("", 14, true);
         updateStatus.setVisibility(View.GONE);
         page.addView(updateStatus, activity.spacing(6));
+        showUpdate = activity.button(activity.getString(R.string.about_update_details),
+                com.google.android.material.R.attr.materialButtonOutlinedStyle);
+        showUpdate.setVisibility(View.GONE);
+        showUpdate.setOnClickListener(view -> activity.openUpdateDetails());
+        page.addView(showUpdate, activity.spacing(6));
         addLink(R.string.about_update_releases, AppUpdate.PAGE);
         MaterialButton changes = activity.button(activity.getString(R.string.about_changes_title),
                 androidx.appcompat.R.attr.borderlessButtonStyle);
@@ -86,37 +87,24 @@ final class AboutPanel implements AutoCloseable {
         return page;
     }
 
-    private void checkForUpdate() {
-        checkUpdate.setEnabled(false);
-        updateStatus.setText(R.string.about_update_checking);
+    void renderUpdate(UpdateCheck check) {
+        AppUpdate.Release release = check.release();
+        checkUpdate.setEnabled(!check.manualChecking());
+        showUpdate.setVisibility(release != null ? View.VISIBLE : View.GONE);
+        if (check.manualChecking()) {
+            updateStatus.setText(R.string.about_update_checking);
+        } else if (release != null) {
+            updateStatus.setText(activity.getString(R.string.about_update_found, release.version()));
+        } else if (check.manualResult()) {
+            updateStatus.setText(check.failed() ? R.string.about_update_unavailable
+                    : R.string.about_update_current);
+        } else {
+            updateStatus.setVisibility(View.GONE);
+            return;
+        }
         updateStatus.setVisibility(View.VISIBLE);
-        worker.execute(() -> {
-            AppUpdate.Release release = null;
-            try {
-                release = AppUpdate.latest();
-            } catch (Exception ignored) {
-                // Update checks use GitHub; do not reuse Bilibili export error messages.
-            }
-            AppUpdate.Release result = release;
-            activity.runOnUiThread(() -> showUpdate(result));
-        });
     }
 
-    private void showUpdate(AppUpdate.Release release) {
-        if (activity.isDestroyed() || activity.isFinishing()) return;
-        checkUpdate.setEnabled(true);
-        updateStatus.setVisibility(View.VISIBLE);
-        if (release == null) {
-            updateStatus.setText(R.string.about_update_unavailable);
-            return;
-        }
-        if (!AppUpdate.newer(release.version())) {
-            updateStatus.setText(R.string.about_update_current);
-            return;
-        }
-        updateStatus.setText(activity.getString(R.string.about_update_found, release.version()));
-        UpdatePrompt.show(activity, release);
-    }
     private static void section(MainActivity activity, LinearLayout page, int title, int description) {
         page.addView(activity.text(activity.getString(title), 19, false), activity.spacing(20));
         page.addView(activity.text(activity.getString(description), 14, true), activity.spacing(6));
@@ -137,7 +125,4 @@ final class AboutPanel implements AutoCloseable {
         }
     }
 
-    @Override public void close() {
-        worker.shutdownNow();
-    }
 }

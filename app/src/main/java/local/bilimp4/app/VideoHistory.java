@@ -188,8 +188,11 @@ final class VideoHistory extends SQLiteOpenHelper {
             // A provider failure does not establish whether the original file exists.
             return DeleteResult.FAILED;
         }
-        removeCompletedRow(getWritableDatabase(), entry);
-        return result;
+        try {
+            return removeCompletedRow(getWritableDatabase(), entry) == 1 ? result : DeleteResult.FAILED;
+        } catch (android.database.SQLException error) {
+            return DeleteResult.FAILED;
+        }
     }
 
     private static Bundle includeTrashed() {
@@ -200,18 +203,24 @@ final class VideoHistory extends SQLiteOpenHelper {
 
     boolean removeRecordOnly(Entry entry) {
         if (entry.state() != State.DONE || entry.uri() == null) return false;
-        var db = getWritableDatabase();
-        db.beginTransaction();
         try {
-            if (removeCompletedRow(db, entry) != 1) return false;
-            // Startup import must not bring back a record the user explicitly removed.
-            var values = new ContentValues();
-            values.put("uri", entry.uri().toString());
-            db.insertWithOnConflict(HIDDEN_IMPORTS, null, values, SQLiteDatabase.CONFLICT_REPLACE);
-            db.setTransactionSuccessful();
+            var db = getWritableDatabase();
+            db.beginTransaction();
+            try {
+                if (removeCompletedRow(db, entry) != 1) return false;
+                // Startup import must not bring back a record the user explicitly removed.
+                var values = new ContentValues();
+                values.put("uri", entry.uri().toString());
+                if (db.insertWithOnConflict(HIDDEN_IMPORTS, null, values, SQLiteDatabase.CONFLICT_REPLACE) < 0) {
+                    return false; // Roll back removal if the exclusion could not be saved.
+                }
+                db.setTransactionSuccessful();
+            } finally {
+                db.endTransaction();
+            }
             return true;
-        } finally {
-            db.endTransaction();
+        } catch (android.database.SQLException error) {
+            return false;
         }
     }
 
@@ -319,6 +328,8 @@ final class VideoHistory extends SQLiteOpenHelper {
                     values.put("burned", title != null && title.matches("(?i).* - 弹幕(?: \\(\\d+\\))?\\.mp4"));
                     values.put("updated", cursor.getLong(2) * 1000);
                     String path = cursor.getString(3);
+                    if (path == null || !path.regionMatches(true, 0, ExportTask.PATH + "/", 0,
+                            ExportTask.PATH.length() + 1)) continue;
                     String directory = path.substring(ExportTask.PATH.length() + 1);
                     if (directory.endsWith("/")) directory = directory.substring(0, directory.length() - 1);
                     if (!directory.isEmpty() && !directory.contains("/")) {

@@ -63,6 +63,13 @@ public final class MainActivity extends AppCompatActivity {
     private LinearLayout downloadPanel;
     private LinearLayout importPanel;
     private AboutPanel aboutPanel;
+    private UpdateCheck updateCheck;
+    private androidx.appcompat.app.AlertDialog updateDialog;
+    private boolean updateUiReady;
+    private UpdatePrompt.DownloadProgress downloadProgress;
+    private final androidx.activity.result.ActivityResultLauncher<Intent> updatePermission =
+            registerForActivityResult(new androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult(),
+                    ignored -> updatePermissionReturned());
     private CompositionPanel compositionPanel;
     private RelationPanel relationPanel;
     private AicuPanel aicuPanel;
@@ -136,7 +143,76 @@ public final class MainActivity extends AppCompatActivity {
         }
         updateButtons();
         if (ExportService.SHOW_HISTORY.equals(getIntent().getAction())) showQueue();
-        UpdatePrompt.autoCheck(this);
+        updateCheck = new androidx.lifecycle.ViewModelProvider(this).get(UpdateCheck.class);
+        updateCheck.attach(this::renderUpdate);
+    }
+
+    private void renderUpdate() {
+        aboutPanel.renderUpdate(updateCheck);
+        if (!updateUiReady || isFinishing() || isDestroyed()) return;
+        if (updateCheck.downloading()) {
+            if (downloadProgress == null) downloadProgress = new UpdatePrompt.DownloadProgress(this,
+                    updateCheck.downloadRelease());
+            downloadProgress.render(updateCheck.progress());
+            return;
+        }
+        if (downloadProgress != null) {
+            downloadProgress.dismiss();
+            downloadProgress = null;
+        }
+        var apk = updateCheck.takeApk();
+        if (apk != null) {
+            UpdatePrompt.install(this, apk);
+            return;
+        }
+        var failure = updateCheck.takeDownloadFailure();
+        if (failure != null) {
+            UpdatePrompt.downloadFailed(this, updateCheck.downloadRelease(), failure);
+            return;
+        }
+        if (updateCheck.promptPending()) openUpdateDetails();
+    }
+
+    void checkForUpdate() {
+        updateCheck.check(getPreferences(0), true);
+    }
+
+    void openUpdateDetails() {
+        AppUpdate.Release release = updateCheck.release();
+        if (release == null || !updateUiReady || isFinishing() || isDestroyed() || updateDialog != null
+                || updateCheck.installationPending()) return;
+        updateDialog = UpdatePrompt.create(this, release, updateCheck::handled);
+        updateDialog.setOnDismissListener(dialog -> {
+            if (updateDialog == dialog) updateDialog = null;
+        });
+        updateDialog.show();
+    }
+
+    void startUpdateDownload(AppUpdate.Release release) {
+        if (!release.hasApk() || updateCheck.installationPending()) return;
+        if (getPackageManager().canRequestPackageInstalls()) {
+            updateCheck.download(this, release);
+        } else {
+            UpdatePrompt.askInstallPermission(this, () -> {
+                updateCheck.awaitingPermission(release);
+                try {
+                    updatePermission.launch(new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:" + getPackageName())));
+                } catch (RuntimeException error) {
+                    updateCheck.takePermissionRequest();
+                    UpdatePrompt.installPermissionUnavailable(this, release);
+                }
+            });
+        }
+    }
+
+    private void updatePermissionReturned() {
+        AppUpdate.Release release = updateCheck.takePermissionRequest();
+        if (release == null || isFinishing()) return;
+        if (getPackageManager().canRequestPackageInstalls()) {
+            updateCheck.download(this, release);
+        }
+        // If not granted, About keeps the update details for a deliberate retry.
     }
 
     private void createScreen() {
@@ -680,6 +756,7 @@ public final class MainActivity extends AppCompatActivity {
                 .setMessage(getString(Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
                         ? R.string.history_delete_message : R.string.history_delete_permanent_message, entry.title()))
                 .setNegativeButton(android.R.string.cancel, null)
+                .setNeutralButton(R.string.history_remove_record, (window, which) -> removeHistoryRecord(entry))
                 .setPositiveButton(R.string.history_delete, (window, which) -> deleteVideo(entry))
                 .show();
         dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE)
@@ -694,18 +771,20 @@ public final class MainActivity extends AppCompatActivity {
                     .setTitle("未能确认文件已删除")
                     .setMessage("文件可能已被移除，也可能无法访问。你可以只移除这条下载记录，不会再次操作文件。")
                     .setNegativeButton(android.R.string.cancel, null)
-                    .setPositiveButton("仅移除记录", (window, which) -> {
-                        if (history.removeRecordOnly(entry)) {
-                            finishHistoryDeletion(entry, VideoHistory.DeleteResult.RECORD_REMOVED);
-                        } else {
-                            refreshHistory();
-                            Toast.makeText(this, "未能移除记录，请刷新后重试。", Toast.LENGTH_SHORT).show();
-                        }
-                    })
+                    .setPositiveButton(R.string.history_remove_record, (window, which) -> removeHistoryRecord(entry))
                     .show();
             return;
         }
         finishHistoryDeletion(entry, result);
+    }
+
+    private void removeHistoryRecord(VideoHistory.Entry entry) {
+        if (history.removeRecordOnly(entry)) {
+            finishHistoryDeletion(entry, VideoHistory.DeleteResult.RECORD_REMOVED);
+        } else {
+            refreshHistory();
+            Toast.makeText(this, "\u672a\u80fd\u79fb\u9664\u8bb0\u5f55\uff0c\u8bf7\u5237\u65b0\u540e\u91cd\u8bd5\u3002", Toast.LENGTH_SHORT).show();
+        }
     }
 
     private void finishHistoryDeletion(VideoHistory.Entry entry, VideoHistory.DeleteResult result) {
@@ -795,7 +874,6 @@ public final class MainActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
-        UpdatePrompt.autoCheck(this);
         queue.observe(queueListener);
         if (caches != null) {
             caches.refreshAccess();
@@ -810,7 +888,16 @@ public final class MainActivity extends AppCompatActivity {
     }
 
     @Override
+    protected void onPostResume() {
+        super.onPostResume();
+        updateUiReady = true;
+        renderUpdate();
+        updateCheck.check(getPreferences(0), false);
+    }
+
+    @Override
     protected void onPause() {
+        updateUiReady = false;
         queue.unobserve(queueListener);
         super.onPause();
     }
@@ -819,7 +906,9 @@ public final class MainActivity extends AppCompatActivity {
     protected void onDestroy() {
         if (current != null) current.cancel();
         current = null;
-        if (aboutPanel != null) aboutPanel.close();
+        if (updateCheck != null) updateCheck.detach();
+        if (updateDialog != null) updateDialog.dismiss();
+        if (downloadProgress != null) downloadProgress.dismiss();
         if (compositionPanel != null) compositionPanel.close();
         if (relationPanel != null) relationPanel.close();
         if (aicuPanel != null) aicuPanel.close();
