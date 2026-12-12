@@ -92,25 +92,22 @@ final class AboutPanel implements AutoCloseable {
         updateStatus.setVisibility(View.VISIBLE);
         worker.execute(() -> {
             AppUpdate.Release release = null;
-            String failure = null;
             try {
                 release = AppUpdate.latest();
-            } catch (Exception error) {
-                failure = ExportQueue.errorMessage(error);
+            } catch (Exception ignored) {
+                // Update checks use GitHub; do not reuse Bilibili export error messages.
             }
             AppUpdate.Release result = release;
-            String message = failure;
-            activity.runOnUiThread(() -> showUpdate(result, message));
+            activity.runOnUiThread(() -> showUpdate(result));
         });
     }
 
-    private void showUpdate(AppUpdate.Release release, String failure) {
+    private void showUpdate(AppUpdate.Release release) {
         if (activity.isDestroyed() || activity.isFinishing()) return;
         checkUpdate.setEnabled(true);
         updateStatus.setVisibility(View.VISIBLE);
         if (release == null) {
-            updateStatus.setText(failure == null
-                    ? activity.getString(R.string.about_update_unavailable) : failure);
+            updateStatus.setText(R.string.about_update_unavailable);
             return;
         }
         if (!AppUpdate.newer(release.version())) {

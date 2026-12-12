@@ -687,11 +687,28 @@ public final class MainActivity extends AppCompatActivity {
     }
 
     private void deleteVideo(VideoHistory.Entry entry) {
-        if (!history.deleteCompleted(entry)) {
-            Toast.makeText(this, R.string.history_delete_failed, Toast.LENGTH_SHORT).show();
+        var result = history.deleteCompleted(entry);
+        if (result == VideoHistory.DeleteResult.FAILED) {
             refreshHistory();
+            new MaterialAlertDialogBuilder(this)
+                    .setTitle("未能确认文件已删除")
+                    .setMessage("文件可能已被移除，也可能无法访问。你可以只移除这条下载记录，不会再次操作文件。")
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .setPositiveButton("仅移除记录", (window, which) -> {
+                        if (history.removeRecordOnly(entry)) {
+                            finishHistoryDeletion(entry, VideoHistory.DeleteResult.RECORD_REMOVED);
+                        } else {
+                            refreshHistory();
+                            Toast.makeText(this, "未能移除记录，请刷新后重试。", Toast.LENGTH_SHORT).show();
+                        }
+                    })
+                    .show();
             return;
         }
+        finishHistoryDeletion(entry, result);
+    }
+
+    private void finishHistoryDeletion(VideoHistory.Entry entry, VideoHistory.DeleteResult result) {
         queue.forget(entry.uri());
         if (lastResult != null && entry.uri().equals(lastResult.uri())) {
             lastResult = null;
@@ -704,8 +721,12 @@ public final class MainActivity extends AppCompatActivity {
         }
         caches.refreshResults();
         refreshHistory();
-        Toast.makeText(this, Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
-                ? R.string.history_trashed : R.string.history_deleted, Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, switch (result) {
+            case TRASHED -> getString(R.string.history_trashed);
+            case DELETED -> getString(R.string.history_deleted);
+            case RECORD_REMOVED -> "已移除下载记录";
+            case FAILED -> getString(R.string.history_delete_failed);
+        }, Toast.LENGTH_SHORT).show();
     }
 
     private void openVideo(Uri uri, boolean share) {

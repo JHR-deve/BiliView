@@ -7,6 +7,7 @@ import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Bundle;
 import android.provider.MediaStore;
 
 import java.io.FileNotFoundException;
@@ -21,11 +22,13 @@ import java.util.Set;
 
 final class VideoHistory extends SQLiteOpenHelper {
     enum State { QUEUED, RUNNING, DONE, FAILED, CANCELLED, INTERRUPTED }
+    enum DeleteResult { TRASHED, DELETED, RECORD_REMOVED, FAILED }
     static final String DOWNLOAD = "链接下载";
     static final String CONVERSION = "缓存转换";
     private static final String LEGACY_CONVERSION = "本地转换";
     private static final String IMPORTED = "历史导入";
     private static final String TABLE = "videos";
+    private static final String HIDDEN_IMPORTS = "hidden_history_imports";
     private final Context context;
 
     record Folder(String key, String title, String directory) {}
@@ -70,6 +73,13 @@ final class VideoHistory extends SQLiteOpenHelper {
         }
         if (oldVersion < 4) {
             db.execSQL("ALTER TABLE videos ADD COLUMN audio_only INTEGER");
+        }
+    }
+
+    @Override public void onOpen(SQLiteDatabase db) {
+        super.onOpen(db);
+        if (!db.isReadOnly()) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS " + HIDDEN_IMPORTS + " (uri TEXT NOT NULL PRIMARY KEY)");
         }
     }
 
@@ -145,29 +155,69 @@ final class VideoHistory extends SQLiteOpenHelper {
         update(id, values);
     }
 
-    boolean deleteCompleted(Entry entry) {
-        if (entry.state() != State.DONE || entry.uri() == null) return false;
+    DeleteResult deleteCompleted(Entry entry) {
+        if (entry.state() != State.DONE || entry.uri() == null) return DeleteResult.FAILED;
         var resolver = context.getContentResolver();
+        boolean supportsTrash = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R;
+        DeleteResult result;
         try {
             int changed;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (supportsTrash) {
                 ContentValues values = new ContentValues();
                 values.put(MediaStore.MediaColumns.IS_TRASHED, 1);
-                changed = resolver.update(entry.uri(), values, null, null);
+                changed = resolver.update(entry.uri(), values, MediaStore.MediaColumns.IS_TRASHED + "=0", null);
             } else {
                 changed = resolver.delete(entry.uri(), null, null);
             }
-            if (changed == 0) {
-                try (Cursor cursor = resolver.query(entry.uri(), new String[]{"_id"}, null, null, null)) {
-                    if (cursor == null || cursor.moveToFirst()) return false;
+            if (changed > 0) {
+                result = supportsTrash ? DeleteResult.TRASHED : DeleteResult.DELETED;
+            } else {
+                try (Cursor cursor = supportsTrash
+                        ? resolver.query(entry.uri(), new String[]{MediaStore.MediaColumns.IS_TRASHED},
+                                includeTrashed(), null)
+                        : resolver.query(entry.uri(), new String[]{"_id"}, null, null, null)) {
+                    if (cursor == null) return DeleteResult.FAILED;
+                    if (cursor.moveToFirst() && (!supportsTrash || cursor.isNull(0) || cursor.getInt(0) != 1)) {
+                        return DeleteResult.FAILED;
+                    }
+                    // A deleted or already-trashed file needs history cleanup only.
+                    result = DeleteResult.RECORD_REMOVED;
                 }
             }
-        } catch (SecurityException | IllegalArgumentException error) {
-            return false;
+        } catch (RuntimeException error) {
+            // A provider failure does not establish whether the original file exists.
+            return DeleteResult.FAILED;
         }
-        getWritableDatabase().delete(TABLE, "_id=? AND state=?", new String[]{
-                Long.toString(entry.id()), State.DONE.name()});
-        return true;
+        removeCompletedRow(getWritableDatabase(), entry);
+        return result;
+    }
+
+    private static Bundle includeTrashed() {
+        var args = new Bundle();
+        args.putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE);
+        return args;
+    }
+
+    boolean removeRecordOnly(Entry entry) {
+        if (entry.state() != State.DONE || entry.uri() == null) return false;
+        var db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            if (removeCompletedRow(db, entry) != 1) return false;
+            // Startup import must not bring back a record the user explicitly removed.
+            var values = new ContentValues();
+            values.put("uri", entry.uri().toString());
+            db.insertWithOnConflict(HIDDEN_IMPORTS, null, values, SQLiteDatabase.CONFLICT_REPLACE);
+            db.setTransactionSuccessful();
+            return true;
+        } finally {
+            db.endTransaction();
+        }
+    }
+
+    private static int removeCompletedRow(SQLiteDatabase db, Entry entry) {
+        return db.delete(TABLE, "_id=? AND state=? AND uri=?", new String[]{
+                Long.toString(entry.id()), State.DONE.name(), entry.uri().toString()});
     }
 
     List<Entry> entries() {
@@ -253,12 +303,19 @@ final class VideoHistory extends SQLiteOpenHelper {
             SQLiteDatabase db = getWritableDatabase();
             db.beginTransaction();
             try {
+                Set<String> hidden = new HashSet<>();
+                try (Cursor ignored = db.query(HIDDEN_IMPORTS, new String[]{"uri"}, null,
+                        null, null, null, null)) {
+                    while (ignored.moveToNext()) hidden.add(ignored.getString(0));
+                }
                 while (cursor.moveToNext()) {
+                    String uri = Uri.withAppendedPath(downloads, cursor.getString(0)).toString();
+                    if (hidden.contains(uri)) continue;
                     String title = cursor.getString(1);
                     ContentValues values = state(State.DONE);
                     values.put("title", title);
                     values.put("source", IMPORTED);
-                    values.put("uri", Uri.withAppendedPath(downloads, cursor.getString(0)).toString());
+                    values.put("uri", uri);
                     values.put("burned", title != null && title.matches("(?i).* - 弹幕(?: \\(\\d+\\))?\\.mp4"));
                     values.put("updated", cursor.getLong(2) * 1000);
                     String path = cursor.getString(3);

@@ -37,17 +37,33 @@ final class AppUpdate {
         void update(int percent, long done, long total);
     }
 
+    @FunctionalInterface
+    interface ReleaseSource {
+        Release load() throws IOException;
+    }
+
     static Release latest() throws IOException {
-        Release api = apiRelease();
-        Release tag = tagRelease();
-        if (api == null && tag == null) {
-            throw new IOException("暂时无法获取发布记录，请检查网络后重试。");
-        }
+        return latest(AppUpdate::apiRelease, AppUpdate::tagRelease);
+    }
+
+    static Release latest(ReleaseSource apiSource, ReleaseSource tagSource) throws IOException {
+        IOException failure = new IOException("暂时无法获取 GitHub 发布记录。");
+        Release api = tryRelease(apiSource, failure);
+        Release tag = tryRelease(tagSource, failure);
+        if (api == null && tag == null) throw failure;
         if (api == null) return tag;
         if (tag == null) return api;
-        return compare(tag.version(), api.version()) > 0
-                ? new Release(tag.version(), api.notes(), tag.apkUrl(), 0, null, tag.page())
-                : api;
+        // Only the matching API release supplies authoritative APK metadata and its digest.
+        return compare(tag.version(), api.version()) > 0 ? tag : api;
+    }
+
+    private static Release tryRelease(ReleaseSource source, IOException failure) {
+        try {
+            return source.load();
+        } catch (IOException error) {
+            failure.addSuppressed(error);
+            return null;
+        }
     }
 
     private static Release apiRelease() {
@@ -97,18 +113,16 @@ final class AppUpdate {
             }
             String tag = location.substring(location.lastIndexOf('/') + 1);
             String version = version(tag);
-            if (version.isEmpty() || !secure(location, DOWNLOAD_HOSTS)) {
+            if (version.isEmpty() || !location.startsWith(PAGE + "/tag/")) {
                 throw new IOException("发布记录里没有可识别的版本号。");
             }
-            return new Release(version, "", apkAddress(tag, version), 0, null, location);
+            // The redirect gives a version and a page, not an APK or its expected checksum.
+            return new Release(version, "", null, 0, null, location);
         } finally {
             connection.disconnect();
         }
     }
 
-    private static String apkAddress(String tag, String version) {
-        return PAGE + "/download/" + tag + "/BiliView-" + version + "-debug.apk";
-    }
     static boolean newer(String remote) {
         return compare(remote, BuildConfig.VERSION_NAME) > 0;
     }

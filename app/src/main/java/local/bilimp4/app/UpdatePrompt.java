@@ -17,6 +17,8 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.google.android.material.progressindicator.LinearProgressIndicator;
 
 import java.io.File;
+import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -52,14 +54,18 @@ final class UpdatePrompt {
         if (notes.length() > 1500) notes = notes.substring(0, 1500).trim() + "…";
         String message = "当前版本 " + BuildConfig.VERSION_NAME + "，最新版本 " + release.version();
         message += notes.isEmpty() ? "\n\n更新说明和下载地址可以在发布页查看。" : "\n\n" + notes;
-        new MaterialAlertDialogBuilder(activity)
+        MaterialAlertDialogBuilder dialog = new MaterialAlertDialogBuilder(activity)
                 .setTitle("发现新版本 " + release.version())
                 .setMessage(message)
-                .setNegativeButton("稍后", (dialog, which) -> activity.getPreferences(0).edit()
-                        .putString(SKIPPED, release.version()).apply())
-                .setNeutralButton("发布页", (dialog, which) -> open(activity, release.page()))
-                .setPositiveButton("立即更新", (dialog, which) -> start(activity, release))
-                .show();
+                .setNegativeButton("稍后", (view, which) -> activity.getPreferences(0).edit()
+                        .putString(SKIPPED, release.version()).apply());
+        if (release.hasApk()) {
+            dialog.setNeutralButton("发布页", (view, which) -> open(activity, release.page()))
+                    .setPositiveButton("立即更新", (view, which) -> start(activity, release));
+        } else {
+            dialog.setPositiveButton("发布页", (view, which) -> open(activity, release.page()));
+        }
+        dialog.show();
     }
 
     private static void start(MainActivity activity, AppUpdate.Release release) {
@@ -128,13 +134,22 @@ final class UpdatePrompt {
                     dialog.dismiss();
                     new MaterialAlertDialogBuilder(activity)
                             .setTitle("更新失败")
-                            .setMessage(ExportQueue.errorMessage(error))
+                            .setMessage(downloadErrorMessage(activity, error))
                             .setNegativeButton(android.R.string.cancel, null)
                             .setPositiveButton("发布页", (view, which) -> open(activity, release.page()))
                             .show();
                 });
             }
         });
+    }
+
+    private static String downloadErrorMessage(MainActivity activity, Exception error) {
+        if (error instanceof UnknownHostException || error instanceof SocketTimeoutException) {
+            return activity.getString(R.string.about_update_download_network);
+        }
+        String detail = error.getMessage();
+        return detail == null || detail.trim().isEmpty()
+                ? activity.getString(R.string.about_update_download_failed) : detail;
     }
 
     private static void install(MainActivity activity, File apk) {
