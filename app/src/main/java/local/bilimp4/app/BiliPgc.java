@@ -26,6 +26,42 @@ final class BiliPgc {
         }
     }
 
+    static final class MissingEpisode extends IOException {
+        MissingEpisode() {
+            super("没有找到链接指定的影视分集。");
+        }
+    }
+
+    record Episode(long id, long cid, long aid, String title, String cover, long durationMs, boolean areaLimited) {
+        String link() {
+            return BiliClient.SITE + "/bangumi/play/ep" + id;
+        }
+
+        String encode() {
+            try {
+                return new JSONObject().put("id", id).put("cid", cid).put("aid", aid)
+                        .put("title", title).put("cover", cover).put("durationMs", durationMs)
+                        .put("areaLimited", areaLimited).toString();
+            } catch (JSONException error) {
+                throw new IllegalStateException(error);
+            }
+        }
+
+        static Episode decode(String encoded) {
+            if (encoded == null) return null;
+            try {
+                JSONObject data = new JSONObject(encoded);
+                long id = data.getLong("id");
+                long cid = data.getLong("cid");
+                if (id <= 0 || cid <= 0) return null;
+                return new Episode(id, cid, data.getLong("aid"), data.getString("title"),
+                        data.optString("cover"), data.optLong("durationMs"), data.optBoolean("areaLimited"));
+            } catch (JSONException error) {
+                return null;
+            }
+        }
+    }
+
     static boolean matches(Uri uri) {
         String path = pgcPath(uri);
         return BiliClient.isBiliHost(uri.getHost()) && path != null
@@ -70,19 +106,21 @@ final class BiliPgc {
                 if (selected != null) break;
             }
         }
-        if (selected == null) throw new IOException("没有找到链接指定的影视分集。");
+        if (selected == null) throw new MissingEpisode();
 
         String title = season.optString("title", "B 站影视");
+        String cover = season.optString("cover");
         if (collections != null && episodes.size() > 1) {
             long seasonId = season.optLong("season_id");
             String key = seasonId > 0 ? Long.toString(seasonId) : seasonQuery;
             List<BiliClient.Video> videos = new ArrayList<>();
             for (JSONObject episode : episodes) {
-                videos.add(new BiliClient.Video(label(episode), episodeUrl(episode), episode.optLong("cid")));
+                Episode item = episode(episode, title, cover);
+                videos.add(new BiliClient.Video(label(episode), item.link(), item.cid(), item));
             }
             collections.add(new BiliClient.Collection("pgc:" + key, title, videos));
         }
-        return playback(selected, title, season.optString("cover"), cookie, task);
+        return playback(episode(selected, title, cover), cookie, task);
     }
 
     private static List<JSONObject> episodes(JSONArray list) {
@@ -107,21 +145,20 @@ final class BiliPgc {
         return episode.optString("show_title", episode.optString("title", "ep" + episode.optLong("id")));
     }
 
-    private static String episodeUrl(JSONObject episode) {
-        return BiliClient.SITE + "/bangumi/play/ep" + episode.optLong("id");
+    private static Episode episode(JSONObject episode, String title, String seasonCover) {
+        JSONObject rights = episode.optJSONObject("rights");
+        return new Episode(episode.optLong("id"), episode.optLong("cid"), episode.optLong("aid"),
+                title + " - " + label(episode), episode.optString("cover", seasonCover), episode.optLong("duration"),
+                rights != null && rights.optInt("area_limit") == 1);
     }
 
-    private static BiliClient.Streams playback(JSONObject episode, String title, String seasonCover, String cookie,
-                                               ExportTask task) throws IOException, JSONException {
-        JSONObject rights = episode.optJSONObject("rights");
-        if (rights != null && rights.optInt("area_limit") == 1) {
-            throw new Unavailable("此影视分集受地区限制。");
-        }
-        long cid = episode.optLong("cid");
-        if (cid <= 0) throw new Unavailable("当前分集尚未提供可用的播放地址。");
-        String referer = episodeUrl(episode);
-        Map<String, String> params = BiliClient.playbackParameters(cookie != null, cid);
-        params.put("ep_id", episode.optString("id"));
+    static BiliClient.Streams playback(Episode episode, String cookie, ExportTask task)
+            throws IOException, JSONException {
+        if (episode.areaLimited()) throw new Unavailable("此影视分集受地区限制。");
+        if (episode.cid() <= 0) throw new Unavailable("当前分集尚未提供可用的播放地址。");
+        String referer = episode.link();
+        Map<String, String> params = BiliClient.playbackParameters(cookie != null, episode.cid());
+        params.put("ep_id", Long.toString(episode.id()));
         JSONObject reply = BiliClient.json(BiliClient.API + "/pgc/player/web/playurl?" + BiliClient.query(params),
                 referer, cookie, task);
         JSONObject data = result(reply, "获取影视播放地址");
@@ -129,10 +166,13 @@ final class BiliPgc {
         if (flag(data, "is_preview") || data.optInt("error_code") == -10403 || data.optInt("code") == -10403) {
             throw new Unavailable(RESTRICTED);
         }
-        String episodeTitle = title + " - " + label(episode);
-        int seconds = (int) (data.optLong("timelength", episode.optLong("duration")) / 1000);
-        BiliClient.Streams streams = BiliClient.select(data, episodeTitle, referer, episode.optLong("aid"), cid,
-                seconds, episode.optString("cover", seasonCover));
+        if (data.optInt("error_code") != 0 || data.optInt("can_watch_reason") != 0) {
+            throw new Unavailable(RESTRICTED);
+        }
+        if (data.optInt("code") != 0) throw new Unavailable("B 站没有返回可播放的完整影视分集。");
+        int seconds = (int) (data.optLong("timelength", episode.durationMs()) / 1000);
+        BiliClient.Streams streams = BiliClient.select(data, episode.title(), referer, episode.aid(), episode.cid(),
+                seconds, episode.cover());
         if (streams == null) throw new Unavailable("B 站没有返回可导出为 MP4 的完整音视频流。");
         return streams;
     }

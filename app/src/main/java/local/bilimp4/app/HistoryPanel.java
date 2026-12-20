@@ -49,19 +49,22 @@ final class HistoryPanel {
     private final LongConsumer cancel;
     private final Consumer<VideoHistory.Entry> delete;
     private final Consumer<VideoHistory.Entry> retry;
+    private final Consumer<VideoHistory.Entry> removeUnfinished;
     private final Map<Long, Row> active = new HashMap<>();
     private final Set<String> expandedFolders = new HashSet<>();
     private List<VideoHistory.Entry> entries = List.of();
     private String query = "";
 
     HistoryPanel(MainActivity activity, LinearLayout root, BiConsumer<android.net.Uri, Boolean> open,
-                 LongConsumer cancel, Consumer<VideoHistory.Entry> delete, Consumer<VideoHistory.Entry> retry) {
+                 LongConsumer cancel, Consumer<VideoHistory.Entry> delete, Consumer<VideoHistory.Entry> retry,
+                 Consumer<VideoHistory.Entry> removeUnfinished) {
         this.activity = activity;
         this.root = root;
         this.open = open;
         this.cancel = cancel;
         this.delete = delete;
         this.retry = retry;
+        this.removeUnfinished = removeUnfinished;
         TextInputLayout search = new TextInputLayout(activity, null,
                 com.google.android.material.R.attr.textInputOutlinedStyle);
         search.setHint("搜索视频或合集");
@@ -324,6 +327,10 @@ final class HistoryPanel {
             actions.addView(remove);
         }
         if (entry.canRetry()) actions.addView(action("重试", () -> retry.accept(entry)));
+        if (entry.canRemoveUnfinished()) {
+            actions.addView(action(activity.getString(R.string.history_remove_record),
+                    () -> removeUnfinished.accept(entry)));
+        }
         if (entry.state() == VideoHistory.State.RUNNING) {
             LinearProgressIndicator indicator = new LinearProgressIndicator(activity);
             body.addView(indicator, activity.spacing(8));

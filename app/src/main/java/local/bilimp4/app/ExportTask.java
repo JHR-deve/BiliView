@@ -26,10 +26,16 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.ConnectException;
+import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
-import java.util.Locale;
 import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 @OptIn(markerClass = UnstableApi.class)
 final class ExportTask {
@@ -39,7 +45,7 @@ final class ExportTask {
     private final Context context;
     private final String folder;
     private final Progress listener;
-    private volatile boolean cancelled;
+    private final CountDownLatch cancelled = new CountDownLatch(1);
     private long lastUpdate;
     private String lastStage;
 
@@ -66,11 +72,11 @@ final class ExportTask {
     }
 
     void cancel() {
-        cancelled = true;
+        cancelled.countDown();
     }
 
     void check() throws Cancelled {
-        if (cancelled) throw new Cancelled();
+        if (cancelled.getCount() == 0) throw new Cancelled();
     }
 
     void progress(String stage, int percent) {
@@ -82,9 +88,44 @@ final class ExportTask {
         }
     }
 
-    BiliClient.Streams prepareLink(String link, String cookie) throws Exception {
-        progress("正在解析视频链接", -1);
-        return BiliClient.resolve(link, cookie, this);
+    BiliClient.Streams prepareLink(VideoHistory.Download download, String cookie) throws Exception {
+        BiliPgc.Episode episode = download.episode();
+        return retryPlaybackLookup(() -> {
+            if (episode != null && episode.cid() > 0 && !episode.areaLimited()
+                    && episode.link().equals(download.link())) {
+                return BiliPgc.playback(episode, cookie, this);
+            }
+            return BiliClient.resolve(download.link(), cookie, this);
+        });
+    }
+
+    BiliClient.Streams retryPlaybackLookup(Callable<BiliClient.Streams> lookup) throws Exception {
+        int[] delays = {2, 5};
+        for (int attempt = 0; ; attempt++) {
+            check();
+            progress("正在解析视频链接", -1);
+            try {
+                return lookup.call();
+            } catch (IOException error) {
+                check();
+                if (attempt == delays.length || !retryableLookup(error)) throw error;
+                int seconds = delays[attempt];
+                progress("获取播放地址失败，" + seconds + " 秒后重试（" + (attempt + 1) + "/"
+                        + delays.length + "）", -1);
+                try {
+                    if (cancelled.await(seconds, TimeUnit.SECONDS)) throw new Cancelled();
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new Cancelled();
+                }
+            }
+        }
+    }
+
+    private static boolean retryableLookup(IOException error) {
+        return error instanceof BiliPgc.MissingEpisode || error instanceof SocketTimeoutException
+                || error instanceof UnknownHostException || error instanceof ConnectException
+                || error instanceof BiliClient.HttpError http && http.isTransient();
     }
 
     BiliClient.Inspection inspectLink(String link, String cookie) throws Exception {

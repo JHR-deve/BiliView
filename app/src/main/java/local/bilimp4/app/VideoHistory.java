@@ -33,19 +33,27 @@ final class VideoHistory extends SQLiteOpenHelper {
 
     record Folder(String key, String title, String directory) {}
 
-    record Download(String link, int quality, boolean danmaku, boolean audioOnly) {}
+    record Download(String link, int quality, boolean danmaku, boolean audioOnly, BiliPgc.Episode episode) {
+        Download(String link, int quality, boolean danmaku, boolean audioOnly) {
+            this(link, quality, danmaku, audioOnly, null);
+        }
+    }
 
     record Entry(long id, String title, String source, State state, String stage, int percent,
                  Uri uri, String note, boolean burned, long updated, Folder folder, Download download) {
         boolean canRetry() {
-            return download != null && (state == State.FAILED || state == State.INTERRUPTED || state == State.CANCELLED);
+            return download != null && canRemoveUnfinished();
+        }
+
+        boolean canRemoveUnfinished() {
+            return uri == null && (state == State.FAILED || state == State.INTERRUPTED || state == State.CANCELLED);
         }
     }
 
     record CacheResult(Uri uri, boolean confirmed) {}
 
     VideoHistory(Context context) {
-        super(context, "video-history.db", null, 4);
+        super(context, "video-history.db", null, 5);
         this.context = context.getApplicationContext();
     }
 
@@ -54,7 +62,7 @@ final class VideoHistory extends SQLiteOpenHelper {
                 + " state TEXT NOT NULL, stage TEXT, percent INTEGER NOT NULL DEFAULT -1, uri TEXT UNIQUE,"
                 + " note TEXT, burned INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL,"
                 + " folder_key TEXT, folder_title TEXT, directory TEXT, cache_key TEXT,"
-                + " link TEXT, quality INTEGER, danmaku INTEGER, audio_only INTEGER)");
+                + " link TEXT, quality INTEGER, danmaku INTEGER, audio_only INTEGER, pgc_episode TEXT)");
     }
 
     @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
@@ -73,6 +81,9 @@ final class VideoHistory extends SQLiteOpenHelper {
         }
         if (oldVersion < 4) {
             db.execSQL("ALTER TABLE videos ADD COLUMN audio_only INTEGER");
+        }
+        if (oldVersion < 5) {
+            db.execSQL("ALTER TABLE videos ADD COLUMN pgc_episode TEXT");
         }
     }
 
@@ -101,6 +112,7 @@ final class VideoHistory extends SQLiteOpenHelper {
             values.put("quality", download.quality());
             values.put("danmaku", download.danmaku());
             values.put("audio_only", download.audioOnly());
+            if (download.episode() != null) values.put("pgc_episode", download.episode().encode());
         }
         return getWritableDatabase().insertOrThrow(TABLE, null, values);
     }
@@ -113,6 +125,12 @@ final class VideoHistory extends SQLiteOpenHelper {
         values.put("percent", -1);
         return getWritableDatabase().update(TABLE, values, "_id=? AND state=?",
                 new String[]{Long.toString(entry.id()), entry.state().name()}) == 1;
+    }
+
+    boolean removeUnfinished(Entry entry) {
+        if (!entry.canRemoveUnfinished()) return false;
+        return getWritableDatabase().delete(TABLE, "_id=? AND state=? AND updated=? AND uri IS NULL",
+                new String[]{Long.toString(entry.id()), entry.state().name(), Long.toString(entry.updated())}) == 1;
     }
 
     Folder folderFor(BiliClient.Collection collection) {
@@ -233,7 +251,8 @@ final class VideoHistory extends SQLiteOpenHelper {
         List<Entry> entries = new ArrayList<>();
         try (Cursor cursor = getReadableDatabase().query(TABLE,
                 new String[]{"_id", "title", "source", "state", "stage", "percent", "uri", "note", "burned", "updated",
-                        "folder_key", "folder_title", "directory", "link", "quality", "danmaku", "audio_only"},
+                        "folder_key", "folder_title", "directory", "link", "quality", "danmaku", "audio_only",
+                        "pgc_episode"},
                 null, null, null, null,
                 "CASE state WHEN 'RUNNING' THEN 0 WHEN 'QUEUED' THEN 1 ELSE 2 END, "
                         + "CASE WHEN state='QUEUED' THEN updated ELSE -updated END, "
@@ -243,7 +262,8 @@ final class VideoHistory extends SQLiteOpenHelper {
                 Folder folder = cursor.isNull(10) ? null
                         : new Folder(cursor.getString(10), cursor.getString(11), cursor.getString(12));
                 Download download = cursor.isNull(13) ? null
-                        : new Download(cursor.getString(13), cursor.getInt(14), cursor.getInt(15) != 0, cursor.getInt(16) != 0);
+                        : new Download(cursor.getString(13), cursor.getInt(14), cursor.getInt(15) != 0,
+                        cursor.getInt(16) != 0, BiliPgc.Episode.decode(cursor.getString(17)));
                 entries.add(new Entry(cursor.getLong(0), cursor.getString(1), cursor.getString(2),
                         State.valueOf(cursor.getString(3)), cursor.getString(4), cursor.getInt(5),
                         uri == null ? null : Uri.parse(uri), cursor.getString(7), cursor.getInt(8) != 0,

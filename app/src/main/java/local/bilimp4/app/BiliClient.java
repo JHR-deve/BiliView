@@ -46,12 +46,28 @@ final class BiliClient {
     record Quality(int id, String label, String codec, List<String> urls) {}
     record Streams(String title, String referer, long aid, long cid, int seconds, String cover,
                    List<Quality> video, List<String> audio) {}
-    record Video(String title, String link, long cid) {
+    record Video(String title, String link, long cid, BiliPgc.Episode episode) {
+        Video(String title, String link, long cid) {
+            this(title, link, cid, null);
+        }
+
         boolean matches(Streams streams) {
             return streams != null && (cid > 0 ? cid == streams.cid() : link.equals(streams.referer()));
         }
     }
     record Collection(String key, String title, List<Video> videos) {}
+    static final class HttpError extends IOException {
+        private final int status;
+
+        HttpError(int status) {
+            super("B 站接口返回 HTTP " + status + "。");
+            this.status = status;
+        }
+
+        boolean isTransient() {
+            return status == 408 || status >= 500 && status < 600;
+        }
+    }
     record Inspection(Streams streams, List<Collection> collections, String notice) {
         Inspection(Streams streams, List<Collection> collections) {
             this(streams, collections, null);
@@ -303,7 +319,7 @@ final class BiliClient {
     static JSONObject readJson(HttpURLConnection connection, ExportTask task) throws IOException, JSONException {
         connection.setRequestProperty("Accept", "application/json");
         int status = connection.getResponseCode();
-        if (status != 200) throw new IOException("B 站接口返回 HTTP " + status + "。");
+        if (status != 200) throw new HttpError(status);
         try (InputStream input = connection.getInputStream()) {
             ByteArrayOutputStream data = new ByteArrayOutputStream();
             byte[] buffer = new byte[8192];

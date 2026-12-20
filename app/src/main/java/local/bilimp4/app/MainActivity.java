@@ -285,7 +285,7 @@ public final class MainActivity extends AppCompatActivity {
         content.addView(importPanel);
         historyPage = column();
         records = new HistoryPanel(this, historyPage, this::openVideo, this::cancelJob, this::confirmDeleteVideo,
-                this::retryDownload);
+                this::retryDownload, this::removeUnfinishedRecord);
         content.addView(historyPage);
         aboutPanel = new AboutPanel(this);
         content.addView(aboutPanel.view());
@@ -564,7 +564,8 @@ public final class MainActivity extends AppCompatActivity {
         VideoHistory.Folder folder = history.folderFor(collection);
         List<Request> requests = new ArrayList<>();
         for (BiliClient.Video video : videos) {
-            var download = new VideoHistory.Download(video.link(), preferredQuality, options != null, audioOnly);
+            var download = new VideoHistory.Download(video.link(), preferredQuality, options != null, audioOnly,
+                    video.episode());
             requests.add(downloadRequest(video.title(), folder, download, options, cookie));
         }
         return requests;
@@ -579,7 +580,7 @@ public final class MainActivity extends AppCompatActivity {
     private Request downloadRequest(String title, VideoHistory.Folder folder, VideoHistory.Download download,
                                     DanmakuStyle.Options options, String cookie) {
         return new Request(title, VideoHistory.DOWNLOAD, folder, null, download, task -> {
-            BiliClient.Streams streams = task.prepareLink(download.link(), cookie);
+            BiliClient.Streams streams = task.prepareLink(download, cookie);
             List<BiliClient.Quality> choices = streams.video();
             BiliClient.Quality quality = download.quality() <= 0 ? choices.get(0) : choices.stream()
                     .filter(choice -> choice.id() <= download.quality()).findFirst().orElse(choices.get(choices.size() - 1));
@@ -788,6 +789,12 @@ public final class MainActivity extends AppCompatActivity {
             refreshHistory();
             Toast.makeText(this, "\u672a\u80fd\u79fb\u9664\u8bb0\u5f55\uff0c\u8bf7\u5237\u65b0\u540e\u91cd\u8bd5\u3002", Toast.LENGTH_SHORT).show();
         }
+    }
+
+    private void removeUnfinishedRecord(VideoHistory.Entry entry) {
+        boolean removed = history.removeUnfinished(entry);
+        refreshHistory();
+        Toast.makeText(this, removed ? "已移除下载记录" : "任务状态已变化，请刷新后重试。", Toast.LENGTH_SHORT).show();
     }
 
     private void finishHistoryDeletion(VideoHistory.Entry entry, VideoHistory.DeleteResult result) {
